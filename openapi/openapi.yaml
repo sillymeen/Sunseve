@@ -1,0 +1,106 @@
+openapi: 3.1.0
+info:
+  title: Sunseve API
+  version: 0.1.0
+  description: Online-first REST API for hierarchical events and dynamic fields.
+servers:
+  - url: /
+paths:
+  /health:
+    get:
+      operationId: health
+      responses:
+        '200': { description: Service ready }
+        '503': { description: Database unavailable }
+  /auth/me:
+    get:
+      operationId: currentUser
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Current user } }
+  /events:
+    post:
+      operationId: createEvent
+      security: [{ bearerAuth: [] }]
+      responses: { '201': { description: Created } }
+  /events/{id}:
+    get:
+      operationId: getEvent
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/EventId' }]
+      responses: { '200': { description: Event }, '404': { description: Not found } }
+    patch:
+      operationId: updateEvent
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/EventId' }]
+      responses: { '200': { description: Updated } }
+    delete:
+      operationId: deleteEvent
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/EventId' }]
+      responses: { '204': { description: Deleted } }
+  /events/{id}/children:
+    get:
+      operationId: listChildren
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/EventId' }]
+      responses: { '200': { description: Children } }
+  /events/{id}/subtree:
+    get:
+      operationId: getSubtree
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/EventId' }]
+      responses: { '200': { description: Subtree } }
+  /datatypes:
+    get:
+      operationId: listDatatypes
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Datatypes } }
+    post:
+      operationId: createDatatype
+      security: [{ bearerAuth: [] }]
+      responses: { '201': { description: Created } }
+  /datatypes/{id}/versions:
+    get:
+      operationId: listDatatypeVersions
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Versions } }
+    post:
+      operationId: createDatatypeVersion
+      security: [{ bearerAuth: [] }]
+      responses: { '201': { description: Created } }
+  /events/{eventId}/fields:
+    get:
+      operationId: listEventFields
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Fields } }
+    post:
+      operationId: createEventField
+      security: [{ bearerAuth: [] }]
+      responses: { '201': { description: Created } }
+  /fields/{id}/value:
+    put:
+      operationId: setFieldValue
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Value set } }
+    delete:
+      operationId: clearFieldValue
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Value cleared } }
+  /events/{eventId}/layout:
+    get:
+      operationId: getLayout
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Layout } }
+    put:
+      operationId: replaceLayout
+      security: [{ bearerAuth: [] }]
+      responses: { '200': { description: Layout replaced } }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    EventId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
