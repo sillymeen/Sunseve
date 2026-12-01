@@ -10,7 +10,7 @@ const envSchema = z.object({
   JWT_ISSUER: z.string().optional(),
   JWT_AUDIENCE: z.string().optional(),
   JWKS_URL: z.string().url().optional(),
-  AUTH_DEV_USER_ID: z.string().uuid().optional(),
+  AUTH_DEV_USER_ID: z.string().uuid().default('00000000-0000-0000-0000-000000000000'),
   MAX_SUBTREE_DEPTH: z.coerce.number().int().positive().default(100),
   MAX_SUBTREE_NODES: z.coerce.number().int().positive().default(10_000),
 });

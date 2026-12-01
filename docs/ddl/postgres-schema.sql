@@ -171,22 +171,22 @@ AS $$
 DECLARE
     changed_count integer;
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM events WHERE id = p_event_id) THEN
+    IF NOT EXISTS (SELECT 1 FROM sunseve.events WHERE id = p_event_id) THEN
         RAISE EXCEPTION 'event % does not exist', p_event_id;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM users WHERE id = p_actor_id AND retired_at IS NULL) THEN
+    IF NOT EXISTS (SELECT 1 FROM sunseve.users WHERE id = p_actor_id AND retired_at IS NULL) THEN
         RAISE EXCEPTION 'actor % is not an active user', p_actor_id;
     END IF;
 
     WITH RECURSIVE subtree(id) AS (
-        SELECT id FROM events WHERE id = p_event_id
+        SELECT id FROM sunseve.events WHERE id = p_event_id
         UNION ALL
         SELECT child.id
-        FROM events child
+        FROM sunseve.events child
         JOIN subtree parent ON child.parent_id = parent.id
     )
-    UPDATE events e
+    UPDATE sunseve.events e
        SET state = 'soft_deleted', deleted_at = COALESCE(e.deleted_at, now()), deleted_by = p_actor_id
      WHERE e.id IN (SELECT id FROM subtree)
        AND e.state <> 'soft_deleted';

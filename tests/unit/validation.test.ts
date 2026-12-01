@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { mergeConstraints, validateConstraintOverrides } from '../../src/validation/constraints.js';
-import { validateValue } from '../../src/validation/datatype.js';
+import { validateValue, effectiveConstraints, validateRequiredValue } from '../../src/validation/datatype.js';
+import { extractReferences } from '../../src/validation/references.js';
 
 describe('datatype validation', () => {
   it('rejects unknown constraint keys', () => expect(() => validateConstraintOverrides({ nope: true })).toThrow('unknown constraint'));
@@ -8,4 +9,271 @@ describe('datatype validation', () => {
   it('merges overrides over defaults', () => expect(mergeConstraints({ min: 1 }, { max: 4 }, 'number')).toEqual({ min: 1, max: 4 }));
   it('validates number constraints', () => expect(() => validateValue({ id: 'v', datatypeFamilyId: 'f', version: 1, definition: { baseKind: 'number' }, defaultConstraints: { min: 2 } }, {}, 1)).toThrow('number below min'));
   it('validates explicit null separately', () => expect(() => validateValue({ id: 'v', datatypeFamilyId: 'f', version: 1, definition: { baseKind: 'text' }, defaultConstraints: { notNull: true } }, {}, null)).toThrow('null is not allowed'));
+});
+
+describe('datatype version pinning', () => {
+  it('validates against specific version definition', () => {
+    const version = {
+      id: 'v1',
+      datatypeFamilyId: 'f',
+      version: 1,
+      definition: { baseKind: 'number' },
+      defaultConstraints: { min: 0, max: 100 }
+    };
+    expect(() => validateValue(version, {}, 150)).toThrow('number above max');
+    expect(effectiveConstraints(version, {})).toEqual({ min: 0, max: 100 });
+  });
+
+  it('handles unknown base kind gracefully', () => {
+    const version = {
+      id: 'v1',
+      datatypeFamilyId: 'f',
+      version: 1,
+      definition: { baseKind: 'invalid_kind' as any },
+      defaultConstraints: {}
+    };
+    // Unknown base kind falls through to default case and returns without throwing
+    validateValue(version, {}, 'test');
+  });
+});
+
+describe('constraint_overrides merging logic', () => {
+  it('overrides default min/max constraints', () => {
+    const defaults = { min: 0, max: 10, minLength: 1, maxLength: 50 };
+    const overrides = { min: 5, maxLength: 20 };
+    const merged = mergeConstraints(defaults, overrides, 'text');
+    expect(merged).toEqual({ min: 5, max: 10, minLength: 1, maxLength: 20 });
+  });
+
+  it('rejects invalid constraint key in overrides', () => {
+    expect(() => validateConstraintOverrides({ invalidKey: true })).toThrow('unknown constraint');
+  });
+
+  it('rejects inverted minLength/maxLength', () => {
+    expect(() => validateConstraintOverrides({ minLength: 10, maxLength: 5 })).toThrow('minLength cannot exceed maxLength');
+  });
+
+  it('rejects inverted minItems/maxItems', () => {
+    expect(() => validateConstraintOverrides({ minItems: 10, maxItems: 5 })).toThrow('minItems cannot exceed maxItems');
+  });
+
+  it('handles scale/precision validation', () => {
+    expect(() => validateConstraintOverrides({ scale: 10, precision: 5 })).toThrow('scale cannot exceed precision');
+  });
+
+  it('rejects non-boolean constraint values', () => {
+    expect(() => validateConstraintOverrides({ required: 'true' as any })).toThrow('required must be boolean');
+    expect(() => validateConstraintOverrides({ notNull: 'false' as any })).toThrow('notNull must be boolean');
+  });
+
+  it('rejects non-finite number constraints', () => {
+    expect(() => validateConstraintOverrides({ min: NaN as any })).toThrow('min must be finite number');
+    expect(() => validateConstraintOverrides({ max: Infinity as any })).toThrow('max must be finite number');
+  });
+
+  it('validates selection constraint values', () => {
+    expect(() => validateConstraintOverrides({ selection: 'invalid' as any })).toThrow('invalid selection');
+    expect(validateConstraintOverrides({ selection: 'single' })).toEqual({ selection: 'single' });
+    expect(validateConstraintOverrides({ selection: 'multiple' })).toEqual({ selection: 'multiple' });
+    expect(validateConstraintOverrides({ selection: 'none' })).toEqual({ selection: 'none' });
+  });
+
+  it('validates regex constraint', () => {
+    expect(() => validateConstraintOverrides({ regex: 123 as any })).toThrow('regex must be string');
+    expect(validateConstraintOverrides({ regex: '^[a-z]+$' })).toEqual({ regex: '^[a-z]+$' });
+  });
+
+  it('validates defaultValue is JSON', () => {
+    expect(() => mergeConstraints({}, { defaultValue: (() => {}) as any }, 'text')).toThrow('defaultValue must be JSON');
+    expect(mergeConstraints({}, { defaultValue: { nested: 'value' } }, 'text').defaultValue).toEqual({ nested: 'value' });
+    expect(mergeConstraints({}, { defaultValue: 0 }, 'text').defaultValue).toBe(0);
+    expect(mergeConstraints({}, { defaultValue: [] }, 'text').defaultValue).toEqual([]);
+  });
+
+  it('handles integer with scale conflict', () => {
+    expect(() => mergeConstraints({}, { integer: true, scale: 2 }, 'number')).toThrow('integer numbers cannot have scale');
+  });
+});
+
+describe('effective constraints resolution', () => {
+  it('resolves effective constraints from defaults', () => {
+    const version = {
+      id: 'v1',
+      datatypeFamilyId: 'f',
+      version: 1,
+      definition: { baseKind: 'number' },
+      defaultConstraints: { min: 1, max: 10, integer: true }
+    };
+    const effective = effectiveConstraints(version, {});
+    expect(effective).toEqual({ min: 1, max: 10, integer: true });
+  });
+
+  it('resolves effective constraints with overrides', () => {
+    const version = {
+      id: 'v1',
+      datatypeFamilyId: 'f',
+      version: 1,
+      definition: { baseKind: 'number' },
+      defaultConstraints: { min: 1, max: 10 }
+    };
+    const effective = effectiveConstraints(version, { max: 20, min: 5 });
+    expect(effective).toEqual({ min: 5, max: 20 });
+  });
+
+  it('resolves effective constraints for text kind', () => {
+    const version = {
+      id: 'v1',
+      datatypeFamilyId: 'f',
+      version: 1,
+      definition: { baseKind: 'text' },
+      defaultConstraints: { minLength: 2, maxLength: 100, notNull: true }
+    };
+    const effective = effectiveConstraints(version, { maxLength: 50 });
+    expect(effective).toEqual({ minLength: 2, maxLength: 50, notNull: true });
+  });
+});
+
+describe('validateRequiredValue', () => {
+  it('returns defaultValue when value is undefined', () => {
+    const version = {
+      id: 'v1',
+      datatypeFamilyId: 'f',
+      version: 1,
+      definition: { baseKind: 'text' },
+      defaultConstraints: { defaultValue: 'default text' }
+    };
+    const result = validateRequiredValue(version, {}, undefined);
+    expect(result).toBe('default text');
+  });
+
+  it('throws error when required and undefined', () => {
+    const version = {
+      id: 'v1',
+      datatypeFamilyId: 'f',
+      version: 1,
+      definition: { baseKind: 'text' },
+      defaultConstraints: { required: true }
+    };
+    expect(() => validateRequiredValue(version, {}, undefined)).toThrow('required field is missing');
+  });
+
+  it('validates provided value against constraints', () => {
+    const version = {
+      id: 'v1',
+      datatypeFamilyId: 'f',
+      version: 1,
+      definition: { baseKind: 'number' },
+      defaultConstraints: { min: 0, max: 100 }
+    };
+    expect(() => validateRequiredValue(version, {}, 200)).toThrow('number above max');
+    expect(validateRequiredValue(version, {}, 50)).toBe(50);
+  });
+});
+
+describe('reference index extraction', () => {
+  it('extracts entity_reference from simple object', () => {
+    const value = { entityType: 'user', id: 'user123', name: 'John' } as any;
+    const refs = extractReferences(value);
+    expect(refs).toEqual([
+      { arrayIndex: null, targetKind: 'user', targetId: 'user123', valueFragment: value }
+    ]);
+  });
+
+  it('extracts userId as user reference', () => {
+    const value = { userId: 'u123', action: 'login' } as any;
+    const refs = extractReferences(value);
+    expect(refs).toEqual([
+      { arrayIndex: null, targetKind: 'user', targetId: 'u123', valueFragment: { userId: 'u123', action: 'login' } }
+    ]);
+  });
+
+  it('extracts eventId as event reference', () => {
+    const value = { eventId: 'e456', timestamp: '2024-01-01T00:00:00Z' } as any;
+    const refs = extractReferences(value);
+    expect(refs).toEqual([
+      { arrayIndex: null, targetKind: 'event', targetId: 'e456', valueFragment: { eventId: 'e456', timestamp: '2024-01-01T00:00:00Z' } }
+    ]);
+  });
+
+  it('extracts references from nested objects', () => {
+    const value = {
+      user: { userId: 'u1' } as any,
+      parent: { eventId: 'e1' } as any,
+      nested: {
+        child: { entityType: 'organization', id: 'org1' } as any
+      }
+    } as any;
+    const refs = extractReferences(value);
+    expect(refs).toHaveLength(3);
+    expect(refs).toEqual([
+      { arrayIndex: null, targetKind: 'user', targetId: 'u1', valueFragment: { userId: 'u1' } },
+      { arrayIndex: null, targetKind: 'event', targetId: 'e1', valueFragment: { eventId: 'e1' } },
+      { arrayIndex: null, targetKind: 'organization', targetId: 'org1', valueFragment: { entityType: 'organization', id: 'org1' } }
+    ]);
+  });
+
+  it('extracts references from arrays', () => {
+    const value = [
+      { userId: 'u1', eventId: undefined, entityType: undefined, id: undefined },
+      { eventId: 'e1', userId: undefined, entityType: undefined, id: undefined },
+      { entityType: 'group', id: 'g1', userId: undefined, eventId: undefined }
+    ] as any;
+    const refs = extractReferences(value);
+    expect(refs).toEqual([
+      { arrayIndex: 0, targetKind: 'user', targetId: 'u1', valueFragment: { userId: 'u1' } },
+      { arrayIndex: 1, targetKind: 'event', targetId: 'e1', valueFragment: { eventId: 'e1' } },
+      { arrayIndex: 2, targetKind: 'group', targetId: 'g1', valueFragment: { entityType: 'group', id: 'g1' } }
+    ]);
+  });
+
+  it('extracts references from deeply nested arrays', () => {
+    const value = {
+      items: [
+        { user: { userId: 'u1' } as any },
+        { parent: { eventId: 'e1' } as any }
+      ]
+    } as any;
+    const refs = extractReferences(value);
+    expect(refs).toHaveLength(2);
+    expect(refs[0]).toEqual({ arrayIndex: 0, targetKind: 'user', targetId: 'u1', valueFragment: { userId: 'u1' } });
+    expect(refs[1]).toEqual({ arrayIndex: 1, targetKind: 'event', targetId: 'e1', valueFragment: { eventId: 'e1' } });
+  });
+
+  it('ignores non-reference objects', () => {
+    const value = {
+      name: 'test',
+      count: 5,
+      active: true,
+      nested: { other: 'data' }
+    };
+    const refs = extractReferences(value);
+    expect(refs).toEqual([]);
+  });
+
+  it('handles null and undefined values', () => {
+    const value = { userId: 'u1', nullValue: null, undefinedValue: undefined as any, nested: null };
+    const refs = extractReferences(value);
+    expect(refs).toEqual([
+      { arrayIndex: null, targetKind: 'user', targetId: 'u1', valueFragment: { userId: 'u1', nullValue: null, undefinedValue: undefined, nested: null } }
+    ]);
+  });
+
+  it('handles entity_reference with string id', () => {
+    const value = { entityType: 'user', id: 'abc123' };
+    const refs = extractReferences(value as any);
+    expect(refs).toEqual([
+      { arrayIndex: null, targetKind: 'user', targetId: 'abc123', valueFragment: value }
+    ]);
+  });
+
+  it('ignores partial reference objects', () => {
+    const value = {
+      entityType: 'user' as const,
+      id: undefined,
+      userId: undefined,
+      eventId: null
+    };
+    const refs = extractReferences(value as any);
+    expect(refs).toEqual([]);
+  });
 });
