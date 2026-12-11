@@ -1,9 +1,10 @@
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { verifyBearer } from '../auth/jwt.js';
+import { isLocalAuthConfigured, verifyLocalAccess } from '../auth/tokens.js';
 import { config } from '../config.js';
 import { UnauthorizedError } from '../domain/errors.js';
 import type { AuthenticatedUser } from '../domain/types.js';
-import { resolveExternalUser } from '../repositories/users.js';
+import { getActiveLocalUser, resolveExternalUser } from '../repositories/users.js';
 
 declare module 'fastify' {
   interface FastifyRequest { user?: AuthenticatedUser; }
@@ -19,7 +20,24 @@ export const authPlugin: FastifyPluginAsync = async (app) => {
     }
     const header = request.headers.authorization;
     if (!header?.startsWith('Bearer ')) throw new UnauthorizedError();
-    const identity = await verifyBearer(header.slice(7));
+    const token = header.slice(7);
+
+    // Hybrid auth: try the local HS256 token first (when AUTH_SECRET is set),
+    // then fall through to the external OIDC/JWKS flow unchanged.
+    if (isLocalAuthConfigured()) {
+      try {
+        const local = await verifyLocalAccess(token);
+        const user = await getActiveLocalUser(local.userId);
+        if (user) {
+          request.user = user;
+          return;
+        }
+      } catch {
+        // Not a local token; fall through to external verification.
+      }
+    }
+
+    const identity = await verifyBearer(token);
     request.user = await resolveExternalUser(identity.provider, identity.subject);
   });
 };

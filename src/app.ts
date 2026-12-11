@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import swagger from '@fastify/swagger';
@@ -14,7 +15,8 @@ import { layoutRoutes } from './routes/layouts.js';
 
 export async function buildApp() {
   const app = Fastify({ logger: true });
-  await app.register(cors);
+  await app.register(cookie);
+  await app.register(cors, { credentials: true });
   await app.register(helmet);
   await app.register(swagger, { openapi: { info: { title: 'Sunseve API', version: '0.1.0' }, servers: [{ url: '/' }], tags: [{ name: 'events' }, { name: 'datatypes' }, { name: 'fields' }, { name: 'layouts' }, { name: 'auth' }] } });
   await app.register(swaggerUi, { routePrefix: '/docs' });
