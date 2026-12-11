@@ -1,14 +1,23 @@
 import { ValidationError } from '../domain/errors.js';
+import { BASE_KINDS } from '../domain/types.js';
 import type { BaseKind, ConstraintSet, DatatypeVersion, JsonValue } from '../domain/types.js';
 import { mergeConstraints, validateConstraintOverrides } from './constraints.js';
 
+const baseKindSet: ReadonlySet<string> = new Set<string>(BASE_KINDS);
+
+export function resolveBaseKind(definition: Record<string, JsonValue>): BaseKind {
+  const kind = definition.baseKind;
+  if (typeof kind !== 'string' || !baseKindSet.has(kind)) throw new ValidationError(`unknown baseKind: ${String(kind)}`);
+  return kind as BaseKind;
+}
+
 export function effectiveConstraints(version: DatatypeVersion, overrides: unknown): ConstraintSet {
-  return mergeConstraints(version.defaultConstraints, validateConstraintOverrides(overrides), version.definition.baseKind as string);
+  return mergeConstraints(version.defaultConstraints, validateConstraintOverrides(overrides), resolveBaseKind(version.definition));
 }
 
 export function validateValue(version: DatatypeVersion, overrides: unknown, value: JsonValue): ConstraintSet {
   const constraints = effectiveConstraints(version, overrides);
-  validateByKind(version.definition.baseKind as BaseKind, version.definition, constraints, value);
+  validateByKind(resolveBaseKind(version.definition), version.definition, constraints, value);
   if (value === null && constraints.notNull) throw new ValidationError('null is not allowed');
   return constraints;
 }
@@ -17,7 +26,7 @@ export function validateRequiredValue(version: DatatypeVersion, overrides: unkno
   const constraints = effectiveConstraints(version, overrides);
   if (value === undefined) {
     if (constraints.defaultValue !== undefined) {
-      validateByKind(version.definition.baseKind as BaseKind, version.definition, constraints, constraints.defaultValue);
+      validateByKind(resolveBaseKind(version.definition), version.definition, constraints, constraints.defaultValue);
       return constraints.defaultValue;
     }
     if (constraints.required) throw new ValidationError('required field is missing');
@@ -88,6 +97,8 @@ function validateByKind(kind: BaseKind, definition: Record<string, JsonValue>, c
       if (!(typeof referenceValue === 'string' || (isObject(referenceValue) && typeof referenceValue.entityType === 'string' && typeof referenceValue.id === 'string'))) fail('expected entity reference');
       break;
     }
+    default:
+      throw new ValidationError(`unknown baseKind: ${String(kind)}`);
   }
 }
 

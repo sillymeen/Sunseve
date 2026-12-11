@@ -229,7 +229,7 @@ VALUES
 ON CONFLICT (key) DO NOTHING;
 
 INSERT INTO datatype_versions (datatype_family_id, version, definition, default_constraints)
-SELECT id, 1, '{}'::jsonb, '{}'::jsonb
+SELECT id, 1, jsonb_build_object('baseKind', base_kind), '{}'::jsonb
 FROM datatype_families
 WHERE kind = 'generic'
 ON CONFLICT (datatype_family_id, version) DO NOTHING;

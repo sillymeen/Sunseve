@@ -52,6 +52,8 @@ export interface AuthenticatedUser {
   id: string;
   provider: string;
   subject: string;
+  email?: string;
+  isAdmin?: boolean;
 }
 
 export interface ReferenceIndexEntry {

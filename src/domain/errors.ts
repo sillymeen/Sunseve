@@ -24,3 +24,6 @@ export class ForbiddenError extends DomainError {
 export class UnauthorizedError extends DomainError {
   constructor(message = 'authentication required') { super(message, 401, 'unauthorized'); }
 }
+export class RateLimitError extends DomainError {
+  constructor(message = 'too many requests') { super(message, 429, 'rate_limited'); }
+}
