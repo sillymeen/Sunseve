@@ -11,8 +11,18 @@ const direction = args[0] === 'down' ? 'down' : 'up';
 const fileName = args.find((arg) => arg.startsWith('--file='))?.split('=')[1];
 const count = args.find((arg) => arg.startsWith('--count='))?.split('=')[1];
 
+import { existsSync } from 'fs';
+
 async function runMigrations() {
-  const migrationsDir = path.join(__dirname, '..', '..', 'migrations');
+  // From source (src/db/) this is <root>/migrations; from the compiled
+  // output (dist/src/db/) it is <root>/dist/migrations, which does not
+  // exist -- the compiled layout is one level deeper. Pick the first
+  // candidate that exists so the same script works in both layouts.
+  const candidates = [
+    path.join(__dirname, '..', '..', 'migrations'),
+    path.join(__dirname, '..', '..', '..', 'migrations'),
+  ];
+  const migrationsDir = candidates.find((dir) => existsSync(dir)) ?? candidates[candidates.length - 1];
 
   try {
     await runner({
@@ -21,6 +31,9 @@ async function runMigrations() {
       direction,
       migrationsTable: 'pgmigrations',
       schema: 'sunseve',
+      // Create the sunseve schema on a fresh database, before the migrations
+      // table is ensured there.
+      createSchema: true,
       count: count ? parseInt(count, 10) : undefined,
       file: fileName,
     });

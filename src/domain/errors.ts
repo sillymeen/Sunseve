@@ -27,3 +27,6 @@ export class UnauthorizedError extends DomainError {
 export class RateLimitError extends DomainError {
   constructor(message = 'too many requests') { super(message, 429, 'rate_limited'); }
 }
+export class PayloadTooLargeError extends DomainError {
+  constructor(message = 'payload too large') { super(message, 413, 'payload_too_large'); }
+}

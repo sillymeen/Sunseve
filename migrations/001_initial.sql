@@ -3,6 +3,8 @@
 -- Dynamic datatype validation runs in the service transaction; JSONB is not a substitute
 -- for validating the pinned datatype definition.
 
+-- Up Migration
+
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE SCHEMA IF NOT EXISTS sunseve;
 SET search_path = sunseve, public;
@@ -244,3 +246,19 @@ ON CONFLICT (datatype_family_id, version) DO NOTHING;
 --     JOIN subtree parent ON child.parent_id = parent.id
 --     WHERE child.state <> 'soft_deleted' AND parent.depth < $2
 -- ) SELECT * FROM subtree ORDER BY depth, id;
+
+-- Down Migration
+
+DROP FUNCTION IF EXISTS soft_delete_event(uuid, uuid);
+DROP TABLE IF EXISTS event_reference_index;
+DROP TABLE IF EXISTS event_layout_items;
+DROP TABLE IF EXISTS event_layouts;
+DROP TABLE IF EXISTS event_field_values;
+DROP TABLE IF EXISTS event_fields;
+DROP TABLE IF EXISTS events;
+DROP TABLE IF EXISTS datatype_versions;
+DROP FUNCTION IF EXISTS prevent_datatype_version_mutation();
+DROP TABLE IF EXISTS datatype_families;
+DROP TABLE IF EXISTS external_auth_mappings;
+DROP TABLE IF EXISTS users;
+DROP FUNCTION IF EXISTS set_updated_at();

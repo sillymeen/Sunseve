@@ -125,6 +125,14 @@ export async function revokeRefreshToken(raw: string): Promise<void> {
   await pool.query('UPDATE sunseve.refresh_tokens SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL', [hashToken(raw)]);
 }
 
+// Reuse of a rotated token means the token leaked. The caller must revoke every
+// refresh token for the user outside the rolled-back rotation transaction.
+export class RefreshTokenReuseError extends UnauthorizedError {
+  constructor(public readonly userId: string) {
+    super('refresh token reuse detected');
+  }
+}
+
 export async function revokeAllRefreshTokens(userId: string): Promise<void> {
   await pool.query('UPDATE sunseve.refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
 }
@@ -144,10 +152,7 @@ export async function rotateRefreshToken(
   );
   const row = existing.rows[0];
   if (!row) throw new UnauthorizedError('invalid refresh token');
-  if (row.revoked_at) {
-    await client.query('UPDATE sunseve.refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [row.user_id]);
-    throw new UnauthorizedError('refresh token reuse detected');
-  }
+  if (row.revoked_at) throw new RefreshTokenReuseError(row.user_id);
   if (new Date(row.expires_at).getTime() <= Date.now()) throw new UnauthorizedError('refresh token expired');
 
   const nextRaw = generateRawToken();

@@ -25,8 +25,10 @@ export function validateValue(version: DatatypeVersion, overrides: unknown, valu
 export function validateRequiredValue(version: DatatypeVersion, overrides: unknown, value: JsonValue | undefined): JsonValue {
   const constraints = effectiveConstraints(version, overrides);
   if (value === undefined) {
+    // A materialized default must pass the full contract, including the
+    // `notNull` check that a bare kind check would skip for null.
     if (constraints.defaultValue !== undefined) {
-      validateByKind(resolveBaseKind(version.definition), version.definition, constraints, constraints.defaultValue);
+      validateValue(version, overrides, constraints.defaultValue);
       return constraints.defaultValue;
     }
     if (constraints.required) throw new ValidationError('required field is missing');
@@ -34,6 +36,15 @@ export function validateRequiredValue(version: DatatypeVersion, overrides: unkno
   }
   validateValue(version, overrides, value);
   return value;
+}
+
+// RFC 3339 requires a date, a time, a seconds field, and an offset.
+const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/;
+
+function instantOf(value: string): number | null {
+  if (!RFC3339.test(value)) return null;
+  const instant = Date.parse(value);
+  return Number.isNaN(instant) ? null : instant;
 }
 
 function validateByKind(kind: BaseKind, definition: Record<string, JsonValue>, c: ConstraintSet, value: JsonValue): void {
@@ -57,22 +68,35 @@ function validateByKind(kind: BaseKind, definition: Record<string, JsonValue>, c
       if (c.regex !== undefined && !new RegExp(c.regex).test(textValue)) fail('string does not match regex');
       break;
     }
-    case 'datetime':
-      if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) fail('expected RFC 3339 datetime');
+    case 'datetime': {
+      const instant = typeof value === 'string' ? instantOf(value) : null;
+      if (instant === null) fail('expected RFC 3339 datetime');
+      if (c.min !== undefined && (instant as number) < c.min) fail('datetime before min');
+      if (c.max !== undefined && (instant as number) > c.max) fail('datetime after max');
       break;
+    }
     case 'duration': {
-      const durationValue = value as number | Record<string, JsonValue>;
-      if (!(typeof durationValue === 'number' || (isObject(durationValue) && typeof durationValue.milliseconds === 'number'))) fail('expected duration');
+      // Integer milliseconds or {milliseconds}. NaN and Infinity are not JSON
+      // numbers even though typeof calls them numbers.
+      const milliseconds = typeof value === 'number' ? value : isObject(value) ? (value as Record<string, JsonValue>).milliseconds : undefined;
+      if (typeof milliseconds !== 'number' || !Number.isFinite(milliseconds)) fail('expected duration');
+      if (c.min !== undefined && (milliseconds as number) < c.min) fail('duration below min');
+      if (c.max !== undefined && (milliseconds as number) > c.max) fail('duration above max');
       break;
     }
     case 'interval': {
       const intervalValue = value as Record<string, JsonValue>;
-      if (!isObject(intervalValue) || typeof intervalValue.start !== 'string' || typeof intervalValue.end !== 'string' || Date.parse(intervalValue.start) > Date.parse(intervalValue.end)) fail('expected valid interval');
+      if (!isObject(intervalValue) || typeof intervalValue.start !== 'string' || typeof intervalValue.end !== 'string') fail('expected valid interval');
+      const start = instantOf(intervalValue.start as string);
+      const end = instantOf(intervalValue.end as string);
+      if (start === null || end === null || start > end) fail('expected valid interval');
       break;
     }
     case 'coordinates': {
       const coordinates = value as Record<string, JsonValue>;
-      if (!isObject(coordinates) || typeof coordinates.latitude !== 'number' || typeof coordinates.longitude !== 'number' || (coordinates.latitude as number) < -90 || (coordinates.latitude as number) > 90 || (coordinates.longitude as number) < -180 || (coordinates.longitude as number) > 180) fail('expected valid coordinates');
+      const latitude = coordinates?.latitude;
+      const longitude = coordinates?.longitude;
+      if (!isObject(coordinates) || typeof latitude !== 'number' || typeof longitude !== 'number' || !Number.isFinite(latitude) || !Number.isFinite(longitude) || latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) fail('expected valid coordinates');
       break;
     }
     case 'file': case 'image': {
@@ -85,6 +109,9 @@ function validateByKind(kind: BaseKind, definition: Record<string, JsonValue>, c
       if (!Array.isArray(array)) fail('expected array');
       if (c.minItems !== undefined && array.length < c.minItems) fail('array below minItems');
       if (c.maxItems !== undefined && array.length > c.maxItems) fail('array above maxItems');
+      // `selection` is the cardinality rule for choice and array controls.
+      if (c.selection === 'none' && array.length > 0) fail('selection none allows no items');
+      if (c.selection === 'single' && array.length > 1) fail('selection single allows at most one item');
       if (kind === 'array_of_objects' && !array.every(isObject)) fail('expected array of objects');
       break;
     }
@@ -107,6 +134,15 @@ function validateObjectDefinition(definition: Record<string, JsonValue>, constra
   const required = Array.isArray(definition.required) ? definition.required.filter((v): v is string => typeof v === 'string') : [];
   for (const key of required) if (!(key in value)) throw new ValidationError(`missing property: ${key}`);
   if (definition.additionalProperties === false) for (const key of Object.keys(value)) if (!(key in properties)) throw new ValidationError(`unknown property: ${key}`);
+  // A property schema with a baseKind is validated like a nested value; one
+  // without a baseKind contributes only its required/additional rules.
+  for (const [key, propertyDefinition] of Object.entries(properties)) {
+    if (!(key in value) || value[key] === undefined || !isObject(propertyDefinition)) continue;
+    const property = propertyDefinition as Record<string, JsonValue>;
+    if (typeof property.baseKind !== 'string') continue;
+    const propertyConstraints = isObject(property.constraints) ? validateConstraintOverrides(property.constraints) : ({} as ConstraintSet);
+    validateByKind(resolveBaseKind(property), property, propertyConstraints, value[key]);
+  }
   void constraints;
 }
 

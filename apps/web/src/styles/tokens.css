@@ -1,0 +1,61 @@
+/* Hallmark · macrostructure: Workbench · tone: technical · anchor hue: 275
+ * theme: custom · vibe: midnight indigo, single teal accent, flat rules
+ * paper: oklch(15% 0.028 275) · accent: oklch(72% 0.13 185) · display: Geist 600 · body: Geist 400
+ * axes: dark / geometric-sans / cool
+ * Sunrise #FF8B57 is reserved for archived/warning status only, never decoration.
+ * Source of truth: design/main-webapp.html.
+ */
+:root {
+  --color-paper: oklch(15% 0.03 275);
+  --color-paper-2: oklch(19% 0.032 275);
+  --color-paper-3: oklch(22.5% 0.03 275);
+  --color-ink: oklch(94% 0.012 275);
+  --color-ink-2: oklch(82% 0.014 275);
+  --color-muted: oklch(68% 0.018 275);
+  --color-faint: oklch(56% 0.02 275);
+  --color-rule: oklch(30% 0.028 275);
+  --color-rule-soft: oklch(25% 0.026 275);
+  --color-accent: oklch(74% 0.125 185);
+  --color-accent-ink: oklch(20% 0.06 195);
+  --color-focus: oklch(78% 0.13 185);
+  --color-sunrise: oklch(70% 0.16 42);
+  --color-sunrise-dim: oklch(30% 0.08 42);
+  --color-danger: oklch(72% 0.14 18);
+  --color-ok: oklch(74% 0.13 160);
+
+  --font-display: 'Geist', system-ui, sans-serif;
+  --font-body: 'Geist', system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, monospace;
+
+  --space-3xs: 0.125rem;
+  --space-2xs: 0.25rem;
+  --space-xs: 0.5rem;
+  --space-sm: 0.75rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2.25rem;
+
+  --text-xs: 0.6875rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.875rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.375rem;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 100ms;
+  --dur-short: 180ms;
+  --dur-long: 300ms;
+
+  --radius-card: 8px;
+  --radius-input: 8px;
+  --radius-pill: 999px;
+
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-modal: 400;
+  --z-toast: 500;
+}

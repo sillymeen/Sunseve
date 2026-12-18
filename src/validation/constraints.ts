@@ -20,6 +20,15 @@ export const constraintSetSchema = z.record(z.unknown()).superRefine((value, ctx
   }
   if ('selection' in value && !['single', 'multiple', 'none'].includes(String(value.selection))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'invalid selection' });
   if ('regex' in value && typeof value.regex !== 'string') ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'regex must be string' });
+  // Compile the pattern once, here, so an invalid regex is rejected when the
+  // contract is written instead of throwing on every value check.
+  if (typeof value.regex === 'string') {
+    try {
+      new RegExp(value.regex);
+    } catch {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'regex does not compile' });
+    }
+  }
 });
 
 export function validateConstraintOverrides(input: unknown): ConstraintSet {
@@ -33,7 +42,28 @@ export function validateConstraintOverrides(input: unknown): ConstraintSet {
   return value;
 }
 
+// An override may tighten or specialize a default, but it must not loosen it
+// (docs/schema/domain-schema.md, "Effective constraints").
+function assertOverridesTighten(defaults: ConstraintSet, overrides: ConstraintSet): void {
+  const weakened: string[] = [];
+  for (const key of ['required', 'notNull', 'integer'] as const) {
+    if (defaults[key] === true && overrides[key] === false) weakened.push(key);
+  }
+  for (const key of ['min', 'minLength', 'minItems'] as const) {
+    const base = defaults[key];
+    const next = overrides[key];
+    if (typeof base === 'number' && typeof next === 'number' && next < base) weakened.push(key);
+  }
+  for (const key of ['max', 'maxLength', 'maxItems'] as const) {
+    const base = defaults[key];
+    const next = overrides[key];
+    if (typeof base === 'number' && typeof next === 'number' && next > base) weakened.push(key);
+  }
+  if (weakened.length > 0) throw new ValidationError(`override cannot weaken ${weakened.join(', ')}`);
+}
+
 export function mergeConstraints(defaults: ConstraintSet, overrides: ConstraintSet, baseKind: string): ConstraintSet {
+  assertOverridesTighten(defaults, overrides);
   const merged = { ...defaults, ...overrides };
   validateConstraintOverrides(merged);
   if (baseKind === 'number' && merged.integer === true && merged.scale && merged.scale > 0) throw new ConflictError('integer numbers cannot have scale');

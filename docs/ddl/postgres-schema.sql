@@ -1,5 +1,8 @@
--- Sunseve reference PostgreSQL schema.
--- PostgreSQL 15+ recommended. This file is a reference binding, not an API migration.
+-- Sunseve reference PostgreSQL schema. This file is the full current schema:
+-- migrations 001 (initial), 002 (local auth), and 003 (restore + fix) applied
+-- together, kept in sync by hand. It is a reference binding, not a migration;
+-- the app applies schema only from `migrations/` (see `npm run migrate:up`).
+-- PostgreSQL 15+ recommended.
 -- Dynamic datatype validation runs in the service transaction; JSONB is not a substitute
 -- for validating the pinned datatype definition.
 
@@ -12,8 +15,50 @@ CREATE TABLE users (
     email           text NOT NULL UNIQUE,
     display_name    text,
     created_at      timestamptz NOT NULL DEFAULT now(),
-    retired_at      timestamptz
+    retired_at      timestamptz,
+    -- Added by migration 002 (local magic-link auth).
+    password_hash      text,
+    email_verified_at  timestamptz,
+    is_admin           boolean NOT NULL DEFAULT false
 );
+
+CREATE TABLE external_auth_mappings (
+    id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    provider    text NOT NULL CHECK (length(btrim(provider)) > 0),
+    subject     text NOT NULL CHECK (length(btrim(subject)) > 0),
+    user_id     uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    created_at  timestamptz NOT NULL DEFAULT now(),
+    last_seen_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (provider, subject)
+);
+
+CREATE INDEX external_auth_mappings_user_idx ON external_auth_mappings(user_id);
+
+-- Added by migration 002: one-time magic-link tokens (login/invite/reset).
+CREATE TABLE auth_tokens (
+    id          uuid PRIMARY KEY,
+    user_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose     text NOT NULL CHECK (purpose IN ('login', 'invite', 'password_reset')),
+    token_hash  text NOT NULL UNIQUE,
+    expires_at  timestamptz NOT NULL,
+    consumed_at timestamptz,
+    created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX auth_tokens_user_id_idx ON auth_tokens(user_id);
+
+-- Added by migration 002: opaque refresh tokens, hashed at rest, rotated.
+CREATE TABLE refresh_tokens (
+    id           uuid PRIMARY KEY,
+    user_id      uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash   text NOT NULL UNIQUE,
+    expires_at   timestamptz NOT NULL,
+    revoked_at   timestamptz,
+    replaced_by  uuid,
+    created_at   timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX refresh_tokens_user_id_idx ON refresh_tokens(user_id);
 
 CREATE TABLE datatype_families (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -123,6 +168,20 @@ CREATE TABLE event_reference_index (
     UNIQUE (event_field_id, array_index, target_kind, target_id)
 );
 
+-- Binary assets (file/image values). Metadata only; the bytes live on disk
+-- behind storage_key (migration 004).
+CREATE TABLE assets (
+    id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner_id        uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    event_id        uuid REFERENCES events(id) ON DELETE SET NULL,
+    name            text NOT NULL CHECK (length(btrim(name)) > 0 AND length(name) <= 255),
+    media_type      text NOT NULL CHECK (length(btrim(media_type)) > 0 AND length(media_type) <= 255),
+    size_bytes      bigint NOT NULL CHECK (size_bytes >= 0),
+    checksum_sha256 text NOT NULL CHECK (checksum_sha256 ~ '^[0-9a-f]{64}$'),
+    storage_key     text NOT NULL UNIQUE CHECK (storage_key ~ '^[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f-]{36}$'),
+    created_at      timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE INDEX events_parent_id_idx ON events(parent_id);
 CREATE INDEX events_parent_state_idx ON events(parent_id, state);
 CREATE INDEX events_owner_state_idx ON events(owner_id, state);
@@ -131,6 +190,8 @@ CREATE INDEX event_fields_event_position_idx ON event_fields(event_id, position,
 CREATE INDEX event_fields_datatype_version_idx ON event_fields(datatype_version_id);
 CREATE INDEX event_layout_items_layout_idx ON event_layout_items(event_layout_id, slot, y, x, z_index);
 CREATE INDEX event_reference_target_idx ON event_reference_index(target_kind, target_id);
+CREATE INDEX assets_owner_idx ON assets(owner_id);
+CREATE INDEX assets_event_idx ON assets(event_id);
 CREATE INDEX datatype_versions_family_idx ON datatype_versions(datatype_family_id, version);
 
 -- Useful for existence/containment queries when the service has a proven need.
@@ -164,7 +225,9 @@ FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- Call this function inside the authorization transaction. It soft-deletes the root
 -- and every descendant, preserves all rows, and never re-parents children.
-CREATE OR REPLACE FUNCTION soft_delete_event(p_event_id uuid, p_actor_id uuid)
+-- Names must be schema-qualified: PL/pgSQL resolves them at run time with the
+-- caller's search_path, which is not `sunseve` for the app (migration 003).
+CREATE OR REPLACE FUNCTION sunseve.soft_delete_event(p_event_id uuid, p_actor_id uuid)
 RETURNS integer
 LANGUAGE plpgsql
 AS $$
@@ -196,6 +259,47 @@ BEGIN
 END;
 $$;
 
+-- Restore counterpart of soft_delete_event (migration 003). One cascade marks
+-- every row with the same deleted_at, so restore returns exactly that cascade.
+CREATE OR REPLACE FUNCTION sunseve.restore_event(p_event_id uuid)
+RETURNS integer
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    target_deleted_at timestamptz;
+    changed_count integer;
+BEGIN
+    SELECT deleted_at INTO target_deleted_at
+    FROM sunseve.events
+    WHERE id = p_event_id;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'event % does not exist', p_event_id;
+    END IF;
+
+    IF target_deleted_at IS NULL THEN
+        RETURN 0;
+    END IF;
+
+    WITH RECURSIVE subtree(id) AS (
+        SELECT id FROM sunseve.events WHERE id = p_event_id
+        UNION ALL
+        SELECT child.id
+        FROM sunseve.events child
+        JOIN subtree parent ON child.parent_id = parent.id
+        WHERE child.deleted_at = target_deleted_at
+    )
+    UPDATE sunseve.events e
+       SET state = 'active', deleted_at = NULL, deleted_by = NULL
+     WHERE e.id IN (SELECT id FROM subtree)
+       AND e.state = 'soft_deleted'
+       AND e.deleted_at = target_deleted_at;
+
+    GET DIAGNOSTICS changed_count = ROW_COUNT;
+    RETURN changed_count;
+END;
+$$;
+
 -- Standalone seed for generic families. Custom versions are created by the service.
 INSERT INTO datatype_families (key, display_name, kind, base_kind)
 VALUES
@@ -217,7 +321,7 @@ VALUES
 ON CONFLICT (key) DO NOTHING;
 
 INSERT INTO datatype_versions (datatype_family_id, version, definition, default_constraints)
-SELECT id, 1, '{}'::jsonb, '{}'::jsonb
+SELECT id, 1, jsonb_build_object('baseKind', base_kind), '{}'::jsonb
 FROM datatype_families
 WHERE kind = 'generic'
 ON CONFLICT (datatype_family_id, version) DO NOTHING;

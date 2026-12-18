@@ -32,7 +32,7 @@ async function getAppliedMigrations(): Promise<string[]> {
     `);
 
     if (!tableResult.rows[0].exists) {
-      await client.release();
+      client.release();
       return [];
     }
 
@@ -42,8 +42,8 @@ async function getAppliedMigrations(): Promise<string[]> {
       ORDER BY name
     `);
 
-    await client.release();
-    return result.rows.map((r) => r.name);
+    client.release();
+    return result.rows.map((r) => String(r.name));
   } catch (error) {
     await pool.end();
     throw error;
@@ -52,9 +52,16 @@ async function getAppliedMigrations(): Promise<string[]> {
   }
 }
 
+// node-pg-migrate stores the name without the .sql suffix ("001_initial"),
+// while the directory listing has it ("001_initial.sql").
+function migrationName(file: string): string {
+  return file.replace(/\.sql$/, '');
+}
+
 async function showStatus(): Promise<void> {
   const migrationFiles = getMigrationFiles();
   const appliedMigrations = await getAppliedMigrations();
+  const appliedNames = new Set(appliedMigrations.map(migrationName));
 
   console.log('Migration Status\n');
 
@@ -64,17 +71,21 @@ async function showStatus(): Promise<void> {
 
   // Applied migrations
   console.log('Applied migrations:', appliedMigrations.length);
-  appliedMigrations.forEach((m) => console.log(`  [✓] ${m}`));
+  appliedMigrations.forEach((m) => console.log(`  [done] ${m}`));
 
   // Status of each file
   console.log('\nMigration Status:');
   for (const file of migrationFiles) {
-    const isApplied = appliedMigrations.includes(file);
+    const isApplied = appliedNames.has(migrationName(file));
     const status = isApplied ? '[✓] applied' : '[ ] pending';
     console.log(`  ${status} ${file}`);
   }
 
-  const pending = migrationFiles.filter((f) => !appliedMigrations.includes(f));
+  const pending = migrationFiles.filter((f) => !appliedNames.has(migrationName(f)));
+  const orphans = [...appliedNames].filter((name) => !migrationFiles.some((f) => migrationName(f) === name));
+  if (orphans.length > 0) {
+    console.log(`\nApplied but no migration file: ${orphans.join(', ')}`);
+  }
   if (pending.length > 0) {
     console.log(`\nPending: ${pending.length} migration(s)`);
     console.log('Run: npm run migrate:up');

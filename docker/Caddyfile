@@ -1,0 +1,25 @@
+# Optional LAN HTTPS terminator (profile "tls").
+#
+# Caddy issues a cert for the configured hostname. The default
+# `sunseve.local` uses Caddy's internal CA: clients must trust that root
+# once (`docker compose cp tls /data/caddy/pki/authorities/local/root.crt .`,
+# install as a trusted root) and resolve the name (add
+# `192.168.0.14 sunseve.local` to /etc/hosts, or use a LAN DNS entry).
+# An IP in TLS_HOSTNAME also works but Caddy's internal CA refuses IP SANs
+# at handshake time, so prefer a hostname. For a publicly trusted cert,
+# point DNS at this host and set TLS_HOSTNAME to a real name (drop
+# `tls internal`).
+#
+# 443 is taken by filebrowser on this host, so the default host port is
+# 8443 (TLS_PORT); the :8443 site port keeps SNI/cert matching on that
+# port instead of 443. The app itself stays plain HTTP on APP_PORT (3000);
+# Caddy proxies to it, and the app trusts X-Forwarded-Proto (TRUST_PROXY).
+{
+	admin off
+	auto_https ignore_loaded_certs
+}
+
+{$TLS_HOSTNAME:sunseve.local}:8443 {
+	tls internal
+	reverse_proxy app:3000
+}

@@ -2,105 +2,1115 @@ openapi: 3.1.0
 info:
   title: Sunseve API
   version: 0.1.0
-  description: Online-first REST API for hierarchical events and dynamic fields.
+  description: |
+    Online-first REST API for hierarchical events and dynamic fields.
+
+    Every operation except `/health`, `/version`, and the auth landing
+    endpoints needs a bearer access token. Refresh tokens travel in the
+    cookie, scoped to `/auth`.
 servers:
   - url: /
+tags:
+  - { name: meta, description: Build and readiness information }
+  - { name: health, description: Liveness and readiness }
+  - { name: auth, description: Login, tokens, and account setup }
+  - { name: events, description: Event tree }
+  - { name: datatypes, description: Datatype registry }
+  - { name: fields, description: Event fields and their values }
+  - { name: layouts, description: Per-event layout }
 paths:
+  /version:
+    get:
+      operationId: getVersion
+      tags: [meta]
+      summary: Report the running build version
+      description: |
+        No login and no database access, so it answers even when the
+        database is down. `version` and `commit` come from the Docker
+        build; outside Docker they fall back to `0.1.0` and `null`.
+      security: []
+      responses:
+        '200':
+          description: Build information
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Version' }
   /health:
     get:
       operationId: health
+      tags: [health]
+      summary: Report service readiness
+      security: []
       responses:
-        '200': { description: Service ready }
-        '503': { description: Database unavailable }
+        '200':
+          description: Service ready
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+        '503':
+          description: Database unavailable
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+  /auth/magic-link:
+    post:
+      operationId: requestMagicLink
+      tags: [auth]
+      summary: Request a login, reset, or signup link
+      description: Always answers 202 with the same body, so it does not reveal whether an account exists.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmailBody' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /auth/verify:
+    post:
+      operationId: verifyMagicLink
+      tags: [auth]
+      summary: Exchange a magic-link token for a session
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TokenBody' }
+      responses:
+        '200':
+          description: Session established
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /auth/password/login:
+    post:
+      operationId: loginWithPassword
+      tags: [auth]
+      summary: Log in with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginBody' }
+      responses:
+        '200':
+          description: Session established
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/password/set:
+    post:
+      operationId: setPassword
+      tags: [auth]
+      summary: Set or replace the password of the current user
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PasswordBody' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /auth/refresh:
+    post:
+      operationId: refreshSession
+      tags: [auth]
+      summary: Rotate the refresh cookie and get a new access token
+      security: [{ refreshCookie: [] }]
+      responses:
+        '200':
+          description: Session refreshed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Session' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/logout:
+    post:
+      operationId: logout
+      tags: [auth]
+      summary: Revoke the refresh token and clear its cookie
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: Logged out }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/invite:
+    post:
+      operationId: inviteUser
+      tags: [auth]
+      summary: Send an invite link to an email address
+      description: Admin only.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EmailBody' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /auth/me:
     get:
       operationId: currentUser
+      tags: [auth]
+      summary: Get the current user
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Current user } }
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /events:
+    get:
+      operationId: listRootEvents
+      tags: [events]
+      summary: List the root events visible to the caller
+      description: |
+        Root events (no parent), ordered by creation time. Reads a page of at
+        most `limit` items; send the `X-Next-Cursor` value back as `cursor` to
+        get the next page. The header is absent on the last page.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Root events, ordered by creation time
+          headers:
+            X-Next-Cursor: { $ref: '#/components/headers/NextCursor' }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Event' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
     post:
       operationId: createEvent
+      tags: [events]
+      summary: Create an event, optionally under a parent
       security: [{ bearerAuth: [] }]
-      responses: { '201': { description: Created } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateEventBody' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Event' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /events/{id}:
     get:
       operationId: getEvent
+      tags: [events]
+      summary: Get one event
       security: [{ bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/EventId' }]
-      responses: { '200': { description: Event }, '404': { description: Not found } }
+      responses:
+        '200':
+          description: Event
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Event' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
     patch:
       operationId: updateEvent
+      tags: [events]
+      summary: Update the type key, visibility, or state of an event
+      description: Owner only.
       security: [{ bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/EventId' }]
-      responses: { '200': { description: Updated } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateEventBody' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Event' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
     delete:
       operationId: deleteEvent
+      tags: [events]
+      summary: Soft-delete an event and its subtree
+      description: 'Owner only. The response body is `{"ok": true}`, not 204.'
       security: [{ bearerAuth: [] }]
       parameters: [{ $ref: '#/components/parameters/EventId' }]
-      responses: { '204': { description: Deleted } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /events/{id}/restore:
+    post:
+      operationId: restoreEvent
+      tags: [events]
+      summary: Restore a soft-deleted event and its subtree
+      description: |
+        Owner only. Restores the event and the descendants removed by the same
+        delete. Descendants that were deleted earlier stay deleted, and a child
+        cannot be restored while its parent is still deleted.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/EventId' }]
+      responses:
+        '200':
+          description: Restored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RestoreResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
   /events/{id}/children:
     get:
       operationId: listChildren
+      tags: [events]
+      summary: List the direct children of an event
+      description: |
+        Ordered by creation time. Reads a page of at most `limit` items; send
+        the `X-Next-Cursor` value back as `cursor` to get the next page.
       security: [{ bearerAuth: [] }]
-      parameters: [{ $ref: '#/components/parameters/EventId' }]
-      responses: { '200': { description: Children } }
+      parameters:
+        - { $ref: '#/components/parameters/EventId' }
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Children, ordered by creation time
+          headers:
+            X-Next-Cursor: { $ref: '#/components/headers/NextCursor' }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Event' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /events/{id}/subtree:
     get:
       operationId: getSubtree
+      tags: [events]
+      summary: Get an event and its descendants
+      description: |
+        Depth-first list across the subtree. Limits above the server caps
+        (`MAX_SUBTREE_DEPTH`, `MAX_SUBTREE_NODES`) are clamped, not rejected.
       security: [{ bearerAuth: [] }]
-      parameters: [{ $ref: '#/components/parameters/EventId' }]
-      responses: { '200': { description: Subtree } }
+      parameters:
+        - { $ref: '#/components/parameters/EventId' }
+        - { $ref: '#/components/parameters/MaxDepth' }
+        - { $ref: '#/components/parameters/MaxNodes' }
+      responses:
+        '200':
+          description: Subtree nodes, ordered by depth
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/EventNode' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /datatypes:
     get:
       operationId: listDatatypes
+      tags: [datatypes]
+      summary: List active datatype families
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Datatypes } }
+      responses:
+        '200':
+          description: Datatype families, ordered by key
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/DatatypeFamily' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
     post:
       operationId: createDatatype
+      tags: [datatypes]
+      summary: Create a datatype family with its first version
       security: [{ bearerAuth: [] }]
-      responses: { '201': { description: Created } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateDatatypeBody' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DatatypeFamilyWithVersions' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /datatypes/{id}/versions:
     get:
       operationId: listDatatypeVersions
+      tags: [datatypes]
+      summary: List the versions of a datatype family
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Versions } }
+      parameters: [{ $ref: '#/components/parameters/DatatypeId' }]
+      responses:
+        '200':
+          description: Versions, ordered by number
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/DatatypeVersion' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
     post:
       operationId: createDatatypeVersion
+      tags: [datatypes]
+      summary: Add a version to a datatype family
       security: [{ bearerAuth: [] }]
-      responses: { '201': { description: Created } }
+      parameters: [{ $ref: '#/components/parameters/DatatypeId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateDatatypeVersionBody' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DatatypeVersionBody' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /datatypes/{id}/retire:
+    post:
+      operationId: retireDatatype
+      tags: [datatypes]
+      summary: Retire a datatype family
+      description: |
+        Creator or admin only. A retired family disappears from
+        `GET /datatypes`. Its versions and the fields that use them keep
+        working.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/DatatypeId' }]
+      responses:
+        '200':
+          description: Retired
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DatatypeFamily' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
   /events/{eventId}/fields:
     get:
       operationId: listEventFields
+      tags: [fields]
+      summary: List the fields of an event
+      description: |
+        Ordered by position, then field key. Reads a page of at most `limit`
+        items; send the `X-Next-Cursor` value back as `cursor` to get the next
+        page.
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Fields } }
+      parameters:
+        - { $ref: '#/components/parameters/EventPathId' }
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Fields, ordered by position
+          headers:
+            X-Next-Cursor: { $ref: '#/components/headers/NextCursor' }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/EventField' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
     post:
       operationId: createEventField
+      tags: [fields]
+      summary: Declare a field on an event, optionally with an initial value
+      description: Owner only. The datatype version is immutable once the field exists.
       security: [{ bearerAuth: [] }]
-      responses: { '201': { description: Created } }
+      parameters: [{ $ref: '#/components/parameters/EventPathId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateEventFieldBody' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventField' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /fields/{id}:
+    get:
+      operationId: getEventField
+      tags: [fields]
+      summary: Get one field with its value
+      description: Visible to the event owner, and to any user when the event is public.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/FieldId' }]
+      responses:
+        '200':
+          description: Field
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventField' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      operationId: updateEventField
+      tags: [fields]
+      summary: Update the label, position, or constraint overrides of a field
+      description: |
+        Owner only. The datatype version cannot change. New constraint
+        overrides must still accept the stored value, otherwise the request
+        fails with 422. Send `{}` to clear the overrides.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/FieldId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateEventFieldBody' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventField' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      operationId: deleteEventField
+      tags: [fields]
+      summary: Delete a field
+      description: Owner only. Its value, reference rows, and layout cells go with it.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/FieldId' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /fields/{id}/value:
     put:
       operationId: setFieldValue
+      tags: [fields]
+      summary: Set the value of a field
+      description: Owner only. The value is validated against the datatype constraints before it is stored.
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Value set } }
+      parameters: [{ $ref: '#/components/parameters/FieldId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SetValueBody' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
     delete:
       operationId: clearFieldValue
+      tags: [fields]
+      summary: Clear the value of a field
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Value cleared } }
+      parameters: [{ $ref: '#/components/parameters/FieldId' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /events/{eventId}/layout:
     get:
       operationId: getLayout
+      tags: [layouts]
+      summary: Get the layout of an event
+      description: An event without a stored layout answers with an empty item list.
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Layout } }
+      parameters: [{ $ref: '#/components/parameters/EventPathId' }]
+      responses:
+        '200':
+          description: Layout
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Layout' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
     put:
       operationId: replaceLayout
+      tags: [layouts]
+      summary: Replace all layout items of an event
+      description: Owner only. Each cell (slot, x, y) and each field may appear only once.
       security: [{ bearerAuth: [] }]
-      responses: { '200': { description: Layout replaced } }
+      parameters: [{ $ref: '#/components/parameters/EventPathId' }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LayoutItemsBody' }
+      responses:
+        '200':
+          description: Layout replaced
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Layout' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /assets:
+    post:
+      operationId: uploadAsset
+      tags: [assets]
+      summary: Upload a file or image asset
+      description: |
+        Multipart upload. The file part must be named `file`; an optional text
+        field `eventId` attaches the asset to one event the caller owns. Attach
+        it before readers of a public event can fetch the bytes. The default
+        maximum is 25 MiB (`ASSET_MAX_BYTES`).
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: { $ref: '#/components/schemas/UploadAssetBody' }
+      responses:
+        '201':
+          description: Asset stored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Asset' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413':
+          description: File exceeds the configured maximum size
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /assets/{id}:
+    get:
+      operationId: getAssetContent
+      tags: [assets]
+      summary: Download or render an asset
+      description: |
+        Visible to its uploader, or to any signed-in user when the asset is
+        attached to a public and live event. The access token may be sent in the
+        `access_token` query parameter on this route only, because an `<img>`
+        tag cannot send an Authorization header. PNG, JPEG, GIF, WebP and AVIF
+        render inline; every other type downloads as an attachment. `If-None-Match`
+        with the returned `ETag` answers 304.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/AssetId' }
+        - name: access_token
+          in: query
+          required: false
+          description: Access token, for clients that cannot set headers.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Asset bytes
+          headers:
+            ETag:
+              description: Quoted SHA-256 of the content.
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '304': { description: Content unchanged (If-None-Match matched) }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      operationId: deleteAsset
+      tags: [assets]
+      summary: Delete an asset the caller owns
+      description: Refused with 409 while a field value still references the asset.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/AssetId' }]
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refresh_token
+      description: httpOnly rotating refresh token, path `/auth`.
+  headers:
+    NextCursor:
+      description: Opaque cursor for the next page. Absent on the last page.
+      schema: { type: string }
   parameters:
     EventId:
       name: id
       in: path
       required: true
+      description: Event id.
       schema: { type: string, format: uuid }
+    EventPathId:
+      name: eventId
+      in: path
+      required: true
+      description: Event id.
+      schema: { type: string, format: uuid }
+    AssetId:
+      name: id
+      in: path
+      required: true
+      description: Asset id.
+      schema: { type: string, format: uuid }
+    DatatypeId:
+      name: id
+      in: path
+      required: true
+      description: Datatype family id.
+      schema: { type: string, format: uuid }
+    FieldId:
+      name: id
+      in: path
+      required: true
+      description: Event field id.
+      schema: { type: string, format: uuid }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Maximum items per page. Defaults to 50.
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor from a previous `X-Next-Cursor` response header.
+      schema: { type: string, minLength: 1, maxLength: 2048 }
+    MaxDepth:
+      name: maxDepth
+      in: query
+      required: false
+      description: Maximum descendant depth to return. Clamped to `MAX_SUBTREE_DEPTH`.
+      schema: { type: integer, minimum: 0 }
+    MaxNodes:
+      name: maxNodes
+      in: query
+      required: false
+      description: Maximum number of nodes to return. Clamped to `MAX_SUBTREE_NODES`.
+      schema: { type: integer, minimum: 1 }
+  responses:
+    Ok:
+      description: Done
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Ok' }
+    Accepted:
+      description: Request accepted
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Ok' }
+    InvalidRequest:
+      description: Malformed request
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: Missing or invalid credentials
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: Authenticated, but not allowed
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: Resource not found or not visible
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Conflicting state
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ValidationError:
+      description: Domain validation failed
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: Too many requests
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Ok:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean, const: true }
+    RestoreResult:
+      type: object
+      required: [ok, restored]
+      properties:
+        ok: { type: boolean, const: true }
+        restored:
+          type: integer
+          minimum: 0
+          description: Number of events returned to the active state.
+    Error:
+      type: object
+      description: Error envelope used by every failure response.
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          description: Stable machine code, e.g. `not_found`, `conflict`, `validation_error`.
+        message: { type: string }
+    Health:
+      type: object
+      required: [status, database]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        database: { type: boolean }
+    Version:
+      type: object
+      required: [name, version, commit, nodeVersion]
+      properties:
+        name: { type: string }
+        version: { type: string, description: 'App version from the Docker build, 0.1.0 outside Docker.' }
+        commit:
+          type: [string, 'null']
+          description: Git commit the image was built from, or null when not set.
+        nodeVersion: { type: string, description: Node.js runtime version, e.g. `v22.x`. }
+    EmailBody:
+      type: object
+      required: [email]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email, maxLength: 320 }
+    TokenBody:
+      type: object
+      required: [token]
+      additionalProperties: false
+      properties:
+        token: { type: string, minLength: 1, maxLength: 512 }
+    LoginBody:
+      type: object
+      required: [email, password]
+      additionalProperties: false
+      properties:
+        email: { type: string, format: email, maxLength: 320 }
+        password: { type: string, minLength: 1, maxLength: 1024 }
+    PasswordBody:
+      type: object
+      required: [password]
+      additionalProperties: false
+      properties:
+        password: { type: string, minLength: 1, maxLength: 1024 }
+    Session:
+      type: object
+      required: [accessToken, user]
+      properties:
+        accessToken:
+          type: string
+          description: Short-lived bearer token, 15 minutes.
+        user: { $ref: '#/components/schemas/User' }
+    User:
+      type: object
+      required: [id, email, displayName, retiredAt, emailVerifiedAt, isAdmin, hasPassword]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        displayName: { type: [string, 'null'] }
+        retiredAt: { type: [string, 'null'], format: date-time }
+        emailVerifiedAt: { type: [string, 'null'], format: date-time }
+        isAdmin: { type: boolean }
+        hasPassword: { type: boolean }
+    Event:
+      type: object
+      required: [id, parentId, typeKey, ownerId, visibility, state, deletedAt, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        parentId: { type: [string, 'null'], format: uuid }
+        typeKey: { type: string }
+        ownerId: { type: string, format: uuid }
+        visibility: { type: string, enum: [private, public] }
+        state: { type: string, enum: [active, archived, soft_deleted] }
+        deletedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    EventNode:
+      allOf:
+        - { $ref: '#/components/schemas/Event' }
+        - type: object
+          required: [depth]
+          properties:
+            depth: { type: integer, minimum: 0, description: Distance from the requested root. }
+    CreateEventBody:
+      type: object
+      required: [typeKey]
+      additionalProperties: false
+      properties:
+        parentId:
+          type: [string, 'null']
+          format: uuid
+          description: Parent event. Must be owned by the caller.
+        typeKey: { type: string, minLength: 1, description: Free-form event type key. }
+        visibility: { type: string, enum: [private, public], default: private }
+    UpdateEventBody:
+      type: object
+      additionalProperties: false
+      properties:
+        typeKey: { type: string, minLength: 1 }
+        visibility: { type: string, enum: [private, public] }
+        state: { type: string, enum: [active, archived] }
+    BaseKind:
+      type: string
+      enum: [boolean, number, text, long_text, datetime, duration, interval, coordinates, markdown, file, image, array, object, entity_reference, array_of_objects]
+    JsonValue:
+      description: Any JSON value.
+      oneOf:
+        - { type: 'null' }
+        - { type: boolean }
+        - { type: number }
+        - { type: string }
+        - type: array
+          items: { $ref: '#/components/schemas/JsonValue' }
+        - type: object
+          additionalProperties: { $ref: '#/components/schemas/JsonValue' }
+    ConstraintSet:
+      type: object
+      description: Constraints that narrow how a value is validated. Unknown keys are rejected.
+      additionalProperties: false
+      properties:
+        required: { type: boolean }
+        notNull: { type: boolean }
+        defaultValue: { $ref: '#/components/schemas/JsonValue' }
+        selection: { type: string, enum: [single, multiple, none] }
+        min: { type: number }
+        max: { type: number }
+        minLength: { type: integer, minimum: 0 }
+        maxLength: { type: integer, minimum: 0 }
+        minItems: { type: integer, minimum: 0 }
+        maxItems: { type: integer, minimum: 0 }
+        regex: { type: string }
+        integer: { type: boolean }
+        precision: { type: integer }
+        scale: { type: integer }
+        timezone: { type: string }
+        looseReferences: { type: boolean }
+    DatatypeDefinition:
+      type: object
+      description: Schema of the datatype payload, keyed by base kind. `baseKind` is required.
+      required: [baseKind]
+      properties:
+        baseKind: { $ref: '#/components/schemas/BaseKind' }
+      additionalProperties: true
+    DatatypeFamily:
+      type: object
+      required: [id, key, displayName, kind, baseKind, createdBy, createdAt, retiredAt]
+      properties:
+        id: { type: string, format: uuid }
+        key: { type: string }
+        displayName: { type: string }
+        kind: { type: string, description: "`custom` for API-created families." }
+        baseKind: { $ref: '#/components/schemas/BaseKind' }
+        createdBy: { type: [string, 'null'], format: uuid }
+        createdAt: { type: string, format: date-time }
+        retiredAt: { type: [string, 'null'], format: date-time }
+    DatatypeVersionBody:
+      type: object
+      required: [id, version, definition, defaultConstraints]
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: integer, minimum: 1 }
+        definition: { $ref: '#/components/schemas/DatatypeDefinition' }
+        defaultConstraints: { $ref: '#/components/schemas/ConstraintSet' }
+    DatatypeVersion:
+      allOf:
+        - { $ref: '#/components/schemas/DatatypeVersionBody' }
+        - type: object
+          required: [createdAt]
+          properties:
+            createdAt: { type: string, format: date-time }
+    DatatypeFamilyWithVersions:
+      allOf:
+        - { $ref: '#/components/schemas/DatatypeFamily' }
+        - type: object
+          required: [versions]
+          properties:
+            versions:
+              type: array
+              items: { $ref: '#/components/schemas/DatatypeVersionBody' }
+    CreateDatatypeBody:
+      type: object
+      required: [key, displayName, baseKind]
+      additionalProperties: false
+      properties:
+        key: { type: string, minLength: 1, maxLength: 100 }
+        displayName: { type: string, minLength: 1, maxLength: 200 }
+        baseKind: { $ref: '#/components/schemas/BaseKind' }
+        definition:
+          allOf: [{ $ref: '#/components/schemas/DatatypeDefinition' }]
+          description: Version 1 definition. `baseKind` here must equal the family `baseKind`.
+        defaultConstraints: { $ref: '#/components/schemas/ConstraintSet' }
+    CreateDatatypeVersionBody:
+      type: object
+      required: [definition]
+      additionalProperties: false
+      properties:
+        definition: { $ref: '#/components/schemas/DatatypeDefinition' }
+        defaultConstraints: { $ref: '#/components/schemas/ConstraintSet' }
+    EventField:
+      type: object
+      required: [id, eventId, fieldKey, label, datatypeVersionId, constraintOverrides, position, value, hasValue]
+      properties:
+        id: { type: string, format: uuid }
+        eventId: { type: string, format: uuid }
+        fieldKey: { type: string }
+        label: { type: [string, 'null'] }
+        datatypeVersionId: { type: string, format: uuid }
+        constraintOverrides: { $ref: '#/components/schemas/ConstraintSet' }
+        position: { type: integer, minimum: 0 }
+        value:
+          allOf: [{ $ref: '#/components/schemas/JsonValue' }]
+          description: Stored value, or null when the field has no value.
+        hasValue: { type: boolean }
+    CreateEventFieldBody:
+      type: object
+      required: [fieldKey, datatypeVersionId]
+      additionalProperties: false
+      properties:
+        fieldKey: { type: string, minLength: 1, maxLength: 200, pattern: '\S' }
+        label: { type: [string, 'null'], maxLength: 1000 }
+        datatypeVersionId: { type: string, format: uuid }
+        constraintOverrides: { $ref: '#/components/schemas/ConstraintSet' }
+        position: { type: integer, minimum: 0, default: 0 }
+        value:
+          allOf: [{ $ref: '#/components/schemas/JsonValue' }]
+          description: Initial value, validated against the datatype constraints.
+    UpdateEventFieldBody:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        label: { type: [string, 'null'], maxLength: 1000 }
+        position: { type: integer, minimum: 0 }
+        constraintOverrides: { $ref: '#/components/schemas/ConstraintSet' }
+    SetValueBody:
+      type: object
+      required: [value]
+      additionalProperties: false
+      properties:
+        value: { $ref: '#/components/schemas/JsonValue' }
+    LayoutItem:
+      type: object
+      required: [eventFieldId, slot, x, y, zIndex]
+      additionalProperties: false
+      properties:
+        eventFieldId: { type: string, format: uuid }
+        slot: { type: string, enum: [header, body, footer] }
+        x: { type: integer, minimum: 0 }
+        y: { type: integer, minimum: 0 }
+        zIndex: { type: integer, default: 0 }
+    Layout:
+      type: object
+      required: [eventId, items]
+      properties:
+        eventId: { type: string, format: uuid }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/LayoutItem' }
+    Asset:
+      type: object
+      required: [id, eventId, name, mediaType, size, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        eventId: { type: [string, 'null'], format: uuid }
+        name: { type: string, maxLength: 255 }
+        mediaType: { type: string }
+        size: { type: integer, minimum: 0 }
+        createdAt: { type: string, format: date-time }
+    UploadAssetBody:
+      type: object
+      required: [file]
+      properties:
+        file: { type: string, format: binary, description: The file bytes. }
+        eventId: { type: string, format: uuid, description: Optional event the caller owns. }
+    LayoutItemsBody:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          maxItems: 500
+          items: { $ref: '#/components/schemas/LayoutItem' }

@@ -6,6 +6,22 @@ export function extractReferences(value: JsonValue): ReferenceIndexEntry[] {
   return result;
 }
 
+/**
+ * `event_reference_index` is UNIQUE (event_field_id, array_index, target_kind,
+ * target_id), so repeated targets in one slot must collapse before insert.
+ */
+export function dedupeReferences(refs: ReferenceIndexEntry[]): ReferenceIndexEntry[] {
+  const seen = new Set<string>();
+  const result: ReferenceIndexEntry[] = [];
+  for (const ref of refs) {
+    const key = `${ref.arrayIndex ?? 'null'}|${ref.targetKind}|${ref.targetId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(ref);
+  }
+  return result;
+}
+
 function visit(value: JsonValue, arrayIndex: number | null, result: ReferenceIndexEntry[]): void {
   if (Array.isArray(value)) {
     value.forEach((item, index) => visit(item, index, result));

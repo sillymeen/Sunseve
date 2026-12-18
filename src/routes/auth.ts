@@ -10,11 +10,13 @@ import {
   issueRefreshToken,
   issueToken,
   normalizeEmail,
+  revokeAllRefreshTokens,
   revokeRefreshToken,
+  RefreshTokenReuseError,
   rotateRefreshToken,
   signLocalAccess,
 } from '../auth/tokens.js';
-import { config } from '../config.js';
+import { config, refreshCookieSecure, requestIsSecure } from '../config.js';
 import { withTransaction } from '../db/pool.js';
 import { ConflictError, ForbiddenError, RateLimitError, UnauthorizedError, ValidationError } from '../domain/errors.js';
 import {
@@ -26,6 +28,16 @@ import {
 } from '../repositories/users.js';
 
 const REFRESH_COOKIE = 'refresh_token';
+
+const emailBody = { type: 'object', required: ['email'], additionalProperties: false, properties: { email: { type: 'string', format: 'email', maxLength: 320 } } };
+const tokenBody = { type: 'object', required: ['token'], additionalProperties: false, properties: { token: { type: 'string', minLength: 1, maxLength: 512 } } };
+const passwordBody = { type: 'object', required: ['password'], additionalProperties: false, properties: { password: { type: 'string', minLength: 1, maxLength: 1024 } } };
+const loginBody = {
+  type: 'object',
+  required: ['email', 'password'],
+  additionalProperties: false,
+  properties: { email: { type: 'string', format: 'email', maxLength: 320 }, password: { type: 'string', minLength: 1, maxLength: 1024 } },
+};
 
 // NOTE: throttle state is in-process only (single-instance deployments).
 // Multi-instance deployments need a shared store (e.g. Redis) — see handoff.
@@ -53,20 +65,25 @@ function clientIp(request: FastifyRequest): string {
 // account exists / has a password.
 const DUMMY_PASSWORD_HASH = '$argon2id$v=19$m=65536,t=3,p=4$K5jbeQE5tpLdgUkgHOiZvw$5ru8oFf5WPCkRRgB9ykwSifHkONH3NdvIjn7zf7sghc';
 
-function setRefreshCookie(reply: FastifyReply, raw: string): void {
+function setRefreshCookie(request: FastifyRequest, reply: FastifyReply, raw: string): void {
+  // Secure cookies are dropped by browsers over plain http://<LAN-IP> (only
+  // localhost is a trustworthy exception). When the same origin must also
+  // work over http, COOKIE_SECURE=false keeps the cookie usable; behind the
+  // TLS proxy the forwarded scheme may be https even though this hop is http,
+  // and that also means the cookie will be stored.
   reply.setCookie(REFRESH_COOKIE, raw, {
     httpOnly: true,
     path: '/auth',
     sameSite: 'lax',
-    secure: config.NODE_ENV === 'production',
+    secure: refreshCookieSecure(config) && (config.NODE_ENV === 'production' || requestIsSecure(request)),
     maxAge: 30 * 24 * 60 * 60,
   });
 }
 
-async function establishSession(reply: FastifyReply, userId: string, email?: string) {
+async function establishSession(request: FastifyRequest, reply: FastifyReply, userId: string, email?: string) {
   const accessToken = await signLocalAccess(userId, email);
   const refreshToken = await issueRefreshToken(userId);
-  setRefreshCookie(reply, refreshToken);
+  setRefreshCookie(request, reply, refreshToken);
   return accessToken;
 }
 
@@ -86,7 +103,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
 
   // Magic link: single flow for login, password reset, and (open registration
   // when enabled) signup. Always 202 generic — no account enumeration.
-  app.post('/auth/magic-link', async (request, reply) => {
+  app.post('/auth/magic-link', { schema: { body: emailBody } }, async (request, reply) => {
     const email = readEmailBody(request);
     const key = `magic:${email}:${clientIp(request)}`;
     if (!checkThrottle(key)) return reply.code(202).send({ ok: true });
@@ -108,18 +125,24 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     return reply.code(202).send({ ok: true });
   });
 
-  app.post('/auth/verify', async (request, reply) => {
+  app.post('/auth/verify', { schema: { body: tokenBody } }, async (request, reply) => {
     const body = request.body as { token?: unknown } | undefined;
     if (typeof body?.token !== 'string' || !body.token) throw new ValidationError('token is required');
     const consumed = await consumeToken(body.token);
     const user = await getUser(consumed.userId);
     if (!user || user.retiredAt) throw new UnauthorizedError('invalid or expired token');
-    if (consumed.purpose === 'invite') await markEmailVerified(user.id);
-    const accessToken = await establishSession(reply, user.id, user.email);
-    return { accessToken, user };
+    // Re-read after the invite marks the address verified, so the response does
+    // not carry a stale `emailVerifiedAt`.
+    let sessionUser = user;
+    if (consumed.purpose === 'invite') {
+      await markEmailVerified(user.id);
+      sessionUser = (await getUser(user.id)) ?? user;
+    }
+    const accessToken = await establishSession(request, reply, sessionUser.id, sessionUser.email);
+    return { accessToken, user: sessionUser };
   });
 
-  app.post('/auth/password/login', async (request, reply) => {
+  app.post('/auth/password/login', { schema: { body: loginBody } }, async (request, reply) => {
     const body = request.body as { email?: unknown; password?: unknown } | undefined;
     if (typeof body?.email !== 'string' || typeof body?.password !== 'string' || !body.password) {
       throw new UnauthorizedError('invalid credentials');
@@ -135,11 +158,11 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
 
     const { passwordHash: _pw, ...publicUser } = user;
     void _pw;
-    const accessToken = await establishSession(reply, user.id, user.email);
+    const accessToken = await establishSession(request, reply, user.id, user.email);
     return { accessToken, user: publicUser };
   });
 
-  app.post('/auth/password/set', { preHandler: app.authenticate }, async (request) => {
+  app.post('/auth/password/set', { preHandler: app.authenticate, schema: { body: passwordBody } }, async (request) => {
     const user = requireUser(request.user);
     const body = request.body as { password?: unknown } | undefined;
     if (typeof body?.password !== 'string' || !body.password) throw new ValidationError('password is required');
@@ -156,11 +179,19 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   app.post('/auth/refresh', async (request, reply) => {
     const raw = request.cookies?.[REFRESH_COOKIE];
     if (!raw) throw new UnauthorizedError('refresh token required');
-    const rotated = await withTransaction((client) => rotateRefreshToken(raw, client));
+    let rotated: { userId: string; refreshToken: string };
+    try {
+      rotated = await withTransaction((client) => rotateRefreshToken(raw, client));
+    } catch (error) {
+      // The rotation transaction rolls back, so revocation on token theft has to
+      // run on its own connection to persist.
+      if (error instanceof RefreshTokenReuseError) await revokeAllRefreshTokens(error.userId);
+      throw error;
+    }
     const user = await getUser(rotated.userId);
     if (!user || user.retiredAt) throw new UnauthorizedError('invalid refresh token');
     const accessToken = await signLocalAccess(user.id, user.email);
-    setRefreshCookie(reply, rotated.refreshToken);
+    setRefreshCookie(request, reply, rotated.refreshToken);
     return { accessToken, user };
   });
 
@@ -172,7 +203,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     return reply.code(204).send();
   });
 
-  app.post('/auth/invite', { preHandler: app.authenticate }, async (request, reply) => {
+  app.post('/auth/invite', { preHandler: app.authenticate, schema: { body: emailBody } }, async (request, reply) => {
     const actor = requireUser(request.user);
     if (!actor.isAdmin) throw new ForbiddenError('admin required');
     const email = readEmailBody(request);

@@ -40,6 +40,17 @@ export const authPlugin: FastifyPluginAsync = async (app) => {
     const identity = await verifyBearer(token);
     request.user = await resolveExternalUser(identity.provider, identity.subject);
   });
+
+  // Asset bytes are loaded by <img src>, which cannot send an Authorization
+  // header. Only the asset routes accept the access token in `?access_token=`;
+  // every other route still requires the header.
+  app.decorate('authenticateAllowQueryToken', async (request: FastifyRequest) => {
+    if (!request.headers.authorization) {
+      const token = (request.query as { access_token?: unknown } | undefined)?.access_token;
+      if (typeof token === 'string' && token.length > 0) request.headers.authorization = `Bearer ${token}`;
+    }
+    await app.authenticate(request);
+  });
 };
 
-declare module 'fastify' { interface FastifyInstance { authenticate(request: FastifyRequest): Promise<void>; } }
+declare module 'fastify' { interface FastifyInstance { authenticate(request: FastifyRequest): Promise<void>; authenticateAllowQueryToken(request: FastifyRequest): Promise<void>; } }

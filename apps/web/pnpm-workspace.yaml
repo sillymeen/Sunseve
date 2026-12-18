@@ -1,0 +1,4 @@
+# The web app is a standalone pnpm package (not part of the API workspace).
+# pnpm 10+ refuses dependency build scripts unless they are allowed here.
+allowBuilds:
+  esbuild: true

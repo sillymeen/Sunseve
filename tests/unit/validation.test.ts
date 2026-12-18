@@ -111,8 +111,8 @@ describe('effective constraints resolution', () => {
       definition: { baseKind: 'number' },
       defaultConstraints: { min: 1, max: 10 }
     };
-    const effective = effectiveConstraints(version, { max: 20, min: 5 });
-    expect(effective).toEqual({ min: 5, max: 20 });
+    const effective = effectiveConstraints(version, { max: 9, min: 5 });
+    expect(effective).toEqual({ min: 5, max: 9 });
   });
 
   it('resolves effective constraints for text kind', () => {
@@ -281,6 +281,94 @@ describe('generic baseKind seeds', () => {
   });
   it('rejects unknown baseKind', () => expect(() => validateValue(versionFor('nope'), {}, 'x')).toThrow('unknown baseKind'));
   it('seeds all 15 families with known baseKinds', () => expect(BASE_KINDS).toHaveLength(15));
+});
+
+describe('tighten-only overrides', () => {
+  it('rejects a looser bound', () => {
+    expect(() => mergeConstraints({ min: 5, max: 10 }, { min: 1 }, 'number')).toThrow('override cannot weaken min');
+    expect(() => mergeConstraints({ min: 5, max: 10 }, { max: 20 }, 'number')).toThrow('override cannot weaken max');
+    expect(() => mergeConstraints({ maxLength: 10 }, { maxLength: 20 }, 'text')).toThrow('override cannot weaken maxLength');
+    expect(() => mergeConstraints({ minItems: 2 }, { minItems: 0 }, 'array')).toThrow('override cannot weaken minItems');
+  });
+
+  it('rejects turning required or notNull off', () => {
+    expect(() => mergeConstraints({ required: true }, { required: false }, 'text')).toThrow('override cannot weaken required');
+    expect(() => mergeConstraints({ notNull: true }, { notNull: false }, 'text')).toThrow('override cannot weaken notNull');
+    expect(() => mergeConstraints({ integer: true }, { integer: false }, 'number')).toThrow('override cannot weaken integer');
+  });
+
+  it('accepts a tighter override', () => {
+    expect(mergeConstraints({ min: 0, max: 10 }, { min: 2, max: 8 }, 'number')).toEqual({ min: 2, max: 8 });
+  });
+});
+
+describe('constraint validity', () => {
+  it('rejects a regex that does not compile', () => {
+    expect(() => validateConstraintOverrides({ regex: '[' })).toThrow('regex does not compile');
+  });
+
+  it('enforces selection cardinality on arrays', () => {
+    expect(() => validateValue(versionFor('array'), { selection: 'single' }, [1, 2])).toThrow('selection single allows at most one item');
+    expect(() => validateValue(versionFor('array'), { selection: 'none' }, [1])).toThrow('selection none allows no items');
+    expect(() => validateValue(versionFor('array'), { selection: 'multiple' }, [1, 2])).not.toThrow();
+    expect(() => validateValue(versionFor('array'), { selection: 'single' }, [1])).not.toThrow();
+  });
+});
+
+describe('datetime, duration, interval, coordinates', () => {
+  it('accepts RFC 3339 and rejects a date without time or offset', () => {
+    expect(() => validateValue(versionFor('datetime'), {}, '2026-12-12T10:00:00Z')).not.toThrow();
+    expect(() => validateValue(versionFor('datetime'), {}, '2026-12-12')).toThrow('expected RFC 3339 datetime');
+    expect(() => validateValue(versionFor('datetime'), {}, '2026-12-12T10:00:00')).toThrow('expected RFC 3339 datetime');
+  });
+
+  it('checks min and max instants', () => {
+    const min = Date.parse('2026-01-01T00:00:00Z');
+    const max = Date.parse('2026-12-31T23:59:59Z');
+    expect(() => validateValue(versionFor('datetime'), { min }, '2025-12-31T00:00:00Z')).toThrow('datetime before min');
+    expect(() => validateValue(versionFor('datetime'), { max }, '2027-01-01T00:00:00Z')).toThrow('datetime after max');
+    expect(() => validateValue(versionFor('datetime'), { min, max }, '2026-06-01T00:00:00Z')).not.toThrow();
+  });
+
+  it('rejects NaN and Infinity where a number is expected', () => {
+    expect(() => validateValue(versionFor('coordinates'), {}, { latitude: NaN, longitude: 0 })).toThrow('expected valid coordinates');
+    expect(() => validateValue(versionFor('coordinates'), {}, { latitude: 0, longitude: Infinity })).toThrow('expected valid coordinates');
+    expect(() => validateValue(versionFor('duration'), {}, NaN)).toThrow('expected duration');
+    expect(() => validateValue(versionFor('duration'), {}, { milliseconds: Infinity })).toThrow('expected duration');
+    expect(() => validateValue(versionFor('interval'), {}, { start: 'not-a-date', end: '2026-12-12T10:00:00Z' })).toThrow('expected valid interval');
+  });
+
+  it('applies min and max to duration milliseconds', () => {
+    expect(() => validateValue(versionFor('duration'), { min: 100 }, 50)).toThrow('duration below min');
+    expect(() => validateValue(versionFor('duration'), { max: 100 }, 500)).toThrow('duration above max');
+  });
+});
+
+describe('object property schemas', () => {
+  const version = { id: 'v', datatypeFamilyId: 'f', version: 1, definition: { baseKind: 'object', properties: { age: { baseKind: 'number', constraints: { integer: true } }, name: { baseKind: 'text' } } }, defaultConstraints: {} } as unknown as DatatypeVersion;
+
+  it('validates each declared property', () => {
+    expect(() => validateValue(version, {}, { age: 2.5, name: 'x' })).toThrow('expected integer');
+    expect(() => validateValue(version, {}, { age: 3, name: 7 })).toThrow('expected string');
+    expect(() => validateValue(version, {}, { age: 3, name: 'x' })).not.toThrow();
+  });
+
+  it('ignores properties without a baseKind', () => {
+    const loose = { id: 'v', datatypeFamilyId: 'f', version: 1, definition: { baseKind: 'object', properties: { anything: {} } }, defaultConstraints: {} } as unknown as DatatypeVersion;
+    expect(() => validateValue(loose, {}, { anything: [1, 2] })).not.toThrow();
+  });
+});
+
+describe('materialized defaults', () => {
+  it('rejects a null default when notNull is set', () => {
+    const version = { id: 'v', datatypeFamilyId: 'f', version: 1, definition: { baseKind: 'text' }, defaultConstraints: { defaultValue: null, notNull: true } } as unknown as DatatypeVersion;
+    expect(() => validateRequiredValue(version, {}, undefined)).toThrow('null is not allowed');
+  });
+
+  it('rejects a default that fails the contract', () => {
+    const version = { id: 'v', datatypeFamilyId: 'f', version: 1, definition: { baseKind: 'number' }, defaultConstraints: { defaultValue: 5, min: 10 } } as unknown as DatatypeVersion;
+    expect(() => validateRequiredValue(version, {}, undefined)).toThrow('number below min');
+  });
 });
 
 describe('seeded generic kinds', () => {

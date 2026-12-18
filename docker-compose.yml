@@ -1,0 +1,107 @@
+# Sunseve stack: API + PostgreSQL. One command: `docker compose up -d --build`.
+# Copy `.env.example` to `.env` and set AUTH_SECRET (and POSTGRES_PASSWORD)
+# before running. See README.md for run, backup, and restore steps.
+#
+# Host ports: APP_PORT (default 3000) for the API, POSTGRES_PORT (default
+# 5432) for Postgres. Postgres data lives in the `sunseve-pgdata` volume.
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        VERSION: ${VERSION:-0.1.0}
+        GIT_SHA: ${GIT_SHA:-}
+    # Local-only image: build it, never pull from a registry.
+    image: sunseve-api:${VERSION:-0.1.0}
+    pull_policy: never
+    container_name: ${APP_CONTAINER_NAME:-sunseve-app}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      # Trust X-Forwarded-Proto from the optional Caddy TLS proxy (profile
+      # tls). Unset/false: direct clients cannot spoof https.
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-sunseve}
+      # Empty is invalid in production: the app refuses to boot without
+      # AUTH_SECRET (see src/config.ts), which keeps `docker compose up db`
+      # usable for local development before any secret is set.
+      AUTH_SECRET: ${AUTH_SECRET:-}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
+      APP_BASE_URL: ${APP_BASE_URL:-http://localhost:3000}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-Sunseve <no-reply@localhost>}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      JWT_ISSUER: ${JWT_ISSUER:-}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-}
+      JWKS_URL: ${JWKS_URL:-}
+      AUTH_DEV_USER_ID: ${AUTH_DEV_USER_ID:-}
+      RUN_MIGRATIONS: ${RUN_MIGRATIONS:-true}
+      ASSET_STORAGE_PATH: /app/data/assets
+      ASSET_MAX_BYTES: ${ASSET_MAX_BYTES:-26214400}
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    volumes:
+      - sunseve-assets:/app/data/assets
+    healthcheck:
+      test: ["CMD", "node", "docker/healthcheck.mjs"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+  db:
+    image: postgres:16-alpine
+    container_name: ${POSTGRES_CONTAINER_NAME:-sunseve-db}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-sunseve}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - sunseve-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-sunseve}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  # Optional LAN HTTPS terminator. Off by default; enable with:
+  #   docker compose --profile tls up -d --build
+  # (set TRUST_PROXY=true and, for emailed links, an https APP_BASE_URL).
+  # Port 443 is taken by filebrowser on this host, hence TLS_PORT=8443.
+  # Caddyfile uses its internal CA for LAN IPs; install its root cert to
+  # silence browser warnings (see docker/Caddyfile).
+  tls:
+    image: caddy:2-alpine
+    container_name: ${TLS_CONTAINER_NAME:-sunseve-tls}
+    profiles: ["tls"]
+    restart: unless-stopped
+    depends_on:
+      - app
+    environment:
+      TLS_HOSTNAME: ${TLS_HOSTNAME:-sunseve.local}
+    ports:
+      - "${TLS_PORT:-8443}:8443"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - sunseve-caddy-data:/data
+      - sunseve-caddy-config:/config
+
+volumes:
+  sunseve-pgdata:
+  sunseve-assets:
+  sunseve-caddy-data:
+  sunseve-caddy-config:
